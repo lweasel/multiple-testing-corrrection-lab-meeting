@@ -1,0 +1,691 @@
+---
+title: "Multiple testing correction and false discovery rates"
+author: Owen
+date: 2026-12-17
+format: revealjs
+server: shiny
+---
+
+```{r}
+#| context: setup
+#| include: false
+
+library(shiny)
+library(ggplot2)
+library(patchwork)
+library(scales)
+
+# IDs of all instances of the interactive plot
+fdr_ids <- c("1", "2", "3")
+
+# Function to generate the user interface
+fdr_ui <- function(id) {
+
+  tagList(
+
+    plotOutput(
+      paste0("signal_plot_", id),
+      height = "330px"
+    ),
+
+    uiOutput(
+      paste0("signal_summary_", id)
+    ),
+
+    div(
+      style = paste0(
+        "display: flex; gap: 40px;",
+        "justify-content: center; zoom: 0.8;"
+      ),
+
+      sliderInput(
+        inputId = paste0("signal_pct_", id),
+        label = "Genes with genuine biological effects",
+        min = 0,
+        max = 30,
+        value = 0,
+        step = 1,
+        post = "%",
+        width = "45%"
+      ),
+
+      sliderInput(
+        inputId = paste0("p_threshold_", id),
+        label = "Raw p-value threshold",
+        min = 0.0001,
+        max = 0.01,
+        value = 0.001,
+        step = 0.0001,
+        width = "45%"
+      )
+    )
+  )
+}
+```
+
+## The multiple testing problem {.smaller}
+
+::: {.incremental}
+- **p-value**: The probability, _assuming the null hypothesis is true_, of obtaining a test statistic at least as extreme as that observed.
+- **Type I error**: Incorrectly rejecting the null hypothesis when it is true (a false positive).
+- **α (significance level)**: Our pre-specified maximum probability of making a Type I error.
+:::
+
+::: {.fragment}
+```{r}
+#| echo: false
+
+library(shiny)
+library(htmltools)
+
+plot <- plotOutput("fwer_plot", width = "500px", height = "300px")
+
+slider <- sliderInput(
+  inputId = "n_tests",
+  label = NULL,
+  min = 1,
+  max = 100,
+  value = 1,
+  step = 1,
+  ticks = FALSE,
+  width = "50%"
+)
+
+div(
+  style = "display: flex; justify-content: center;",
+  plot
+)
+
+div(
+  style = "display: flex; justify-content: center;",
+  slider
+)
+```
+:::
+
+```{r}
+#| context: server
+
+library(shiny)
+library(ggplot2)
+library(scales)
+
+alpha <- 0.05
+
+# Calculate probability curve
+df <- data.frame(n = 1:100)
+df$prob <- 1 - (1 - alpha)^df$n
+
+output$fwer_plot <- renderPlot({
+
+  n <- input$n_tests
+  p <- 1 - (1 - alpha)^n
+
+  ggplot(df, aes(x = n, y = prob)) +
+    geom_line(
+      colour = "#328A80",
+      linewidth = 1.5
+    ) +
+    annotate(
+      "segment",
+      x = n, xend = n,
+      y = 0, yend = p,
+      linetype = "dotted",
+      colour = "grey40",
+      linewidth = 0.8
+    ) +
+    annotate(
+      "point",
+      x = n, y = p,
+      colour = "#328A80",
+      size = 4
+    ) +
+    annotate(
+      "text",
+      x = n, y = p,
+      label = sprintf("%d %s: %.1f%%", n, ifelse(n == 1, "test", "tests"), 100 * p),
+      hjust = ifelse(n > 65, 1.1, -0.1),
+      vjust = -1,
+      size = 6
+    ) +
+    scale_x_continuous(
+      limits = c(0, 100),
+      breaks = seq(0, 100, 20),
+      expand = expansion(mult = 0.01)
+    ) +
+    scale_y_continuous(
+      limits = c(0, 1.1),
+      breaks = seq(0, 1, 0.25),
+      labels = label_percent(),
+      expand = expansion(mult = 0)
+    ) +
+    labs(
+      x = "Number of tests",
+      y = "Probability of at least one false positive",
+      subtitle = "Independent tests; all null hypotheses true"
+    ) +
+    theme_minimal(base_size = 18) +
+    theme(
+      panel.grid.minor = element_blank(),
+      panel.grid.major.x = element_blank(),
+      plot.margin = margin(10, 20, 10, 10)
+    )
+})
+```
+
+## What are we trying to control?
+
+::: {.incremental}
+- false positives, i.e. making a mistake that is a "false discovery"
+- controlling the probability of making a mistake (FWER)
+- controlling the expected proportion of discoveries that are mistakes (FDR)
+:::
+
+## (A brief diversion...)
+
+![](images/union_bound.svg){height=400 fig-align="center"}
+
+
+## Family-wise error rate (FWER)
+
+::: {.incremental}
+- $V =$ number of false positives
+- $\mbox{FWER} = P(V \ge 1) \le \alpha$
+- $P(A \mbox{ or } B) = P(A \mbox{ not } B) + P(B \mbox{ not } A) + P(A \mbox{ and } B)$
+- $P(A \mbox{ or } B) = P(A) + P(B) - P(A \mbox{ and } B) \le P(A) + P(B)$
+- divide the desired significance threshold by the number of tests
+- alternatively, multiply each p-value by the number of tests (capped at 1).
+- Bonferroni correction (invented in 1961 by Olive Jean Dunn!)
+:::
+
+## Improvements over Bonferroni
+
+::: {.incremental}
+- Bonferroni does _not_ require independence between tests
+- **Šidák correction**: exploits independence to obtain a slightly less stringent threshold
+- **Holm correction**: exploits the information gained from earlier rejections of the null hypothesis, to progressively reduce the multiple testing penalty. Doesn't require independence
+:::
+
+## Limitations of FWER control
+
+::: {.incremental}
+- controlling for even a single false positive can be unnecessarily stringent
+- as the number of tests increases, Bonferroni's significance threshold becomes very small, with an increase in false negatives
+- e.g. small experiment testing a handful of prespecified hypotheses _vs_ an exploratory transcriptomic experiment testing thousands of genes
+- _if we identify 1,000 differentially expressed genes, do we really need to be 95% confident that not a single one is a false positive?_
+:::
+
+## The false discovery rate (FDR)
+
+::: {.incremental}
+- **false discovery proportion (FDP)**: amongst all significant discoveries, the proportion that were false positives - _in an individual experiment_
+- **false discovery rate (FDR)**: the expected value of FDP over the long run of experiments
+:::
+
+## What does controlling the FDR really mean? {.smaller}
+
+```{r}
+#| echo: false
+#| out-width: "50%"
+#| fig-align: center
+
+library(ggplot2)
+library(tidyr)
+library(dplyr)
+
+df <- data.frame(
+  experiment = paste("Experiment", 1:5),
+  false = c(2, 8, 1, 12, 2),
+  total = 100
+) |>
+  mutate(
+    true = total - false,
+    fdp = false / total,
+    experiment = factor(
+      experiment,
+      levels = rev(experiment)
+    )
+  )
+
+df_long <- df |>
+  pivot_longer(
+    cols = c(true, false),
+    names_to = "discovery",
+    values_to = "count"
+  ) |>
+  mutate(
+    discovery = factor(
+      discovery,
+      levels = c("true", "false")
+    )
+  )
+
+ggplot(df_long, aes(
+  x = count,
+  y = experiment,
+  fill = discovery
+)) +
+  geom_col(
+    width = 0.65,
+    position = position_stack(reverse = TRUE)
+  ) +
+  geom_text(
+    data = df,
+    aes(
+      x = 102,
+      y = experiment,
+      label = scales::percent(fdp, accuracy = 1)
+    ),
+    inherit.aes = FALSE,
+    hjust = 0,
+    size = 5
+  ) +
+  scale_fill_manual(
+    values = c(
+      true = "#328A80",
+      false = "#D97706"
+    ),
+    labels = c(
+      true = "True discoveries",
+      false = "False discoveries"
+    ),
+    name = NULL
+  ) +
+  scale_x_continuous(
+    limits = c(0, 110),
+    expand = expansion(mult = 0)
+  ) +
+  labs(
+    x = NULL,
+    y = NULL,
+    caption = sprintf(
+      "Mean FDP across experiments = %.1f%%",
+      100 * mean(df$fdp)
+    )
+  ) +
+  theme_minimal(base_size = 18) +
+  theme(
+    panel.grid = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks = element_blank(),
+    legend.position = "bottom",
+    plot.caption = element_text(
+      hjust = 0.5,
+      face = "bold",
+      size = 18,
+      margin = margin(t = 15)
+    )
+  )
+```
+
+::: {.incremental}
+- **[(X)]{style="color: red;"}** no more than 5% of the discoveries in any particular experiment are false.
+- **[(X)]{style="color: red;"}** each significant gene has a 5% probability of being a false positive.
+- **[(X)]{style="color: red;"}** 5% of all the genes tested will be false positives.
+- _a long-run guarantee about the performance of the statistical procedure_
+:::
+
+## The intuition behind FDR control {.smaller}
+
+::: {.fragment}
+```{r}
+#| echo: false
+fdr_ui("1")
+```
+:::
+
+::: {.incremental}
+- $E[V(t)]=m_0t \implies E[V(t)]\leq mt \implies \widehat{\mathrm{FDP}}(t)=\frac{mt}{R(t)}$
+- we can adapt the significance threshold to the amount of evidence for genuine signal
+- how to do this automatically?
+:::
+
+## Which thresholds should we consider? {.smaller}
+
+```{r}
+#| echo: false
+fdr_ui("2")
+```
+
+::: {.incremental}
+- $E[V(t)]=m_0t \implies E[V(t)]\leq mt \implies \widehat{\mathrm{FDP}}(t)=\frac{mt}{R(t)}$
+- between any two successive observed p-values, the estimated FDP increases
+- we need only consider the observed p-values themselves as candidate thresholds.
+:::
+
+## Deriving the Benjamini-Hochberg criterion
+
+::: {.incremental}
+- $\widehat{\mathrm{FDP}}(t)=\frac{mt}{R(t)} \le q$
+- $t\leq\frac{R(t)}{m}q$
+- sort: $p_{(1)}\leq p_{(2)}\leq\cdots\leq p_{(m)}$
+- choose the $i$th smallest p-value as our threshold: $t=p_{(i)}$
+- the number of discoveries is: $R(t)=i$
+- the **Benjamini-Hochberg criterion**: $p_{(i)}\leq\frac{i}{m}q$
+:::
+
+## Why does this work?
+
+::: {.incremental}
+- this is the procedure, but we haven't proved it controls FDR
+- how can we do this?
+- maths!
+- assumptions?
+  - the individual statistical tests must be valid
+  - "the joint distribution of the p-values must have an appropriate dependence structure"
+  - BH is often "reasonably robust" in biological applications
+:::
+
+## What are "adjusted p-values"? {.smaller}
+
+::: {.incremental}
+- two equivalent ways of performing multiple testing correction:
+  - keep the original p-values unchanged, but modify the significance threshold against which they are compared
+  - modify the p-values themselves, so that they can be compared against a single, conventional significance threshold
+- the adjusted p-value is the smallest false discovery rate at which a hypothesis would be rejected by the Benjamini-Hochberg procedure
+- A BH-adjusted p-value of 0.03 does not mean:
+  - **[(X)]{style="color: red;"}** there is a 3% probability that this particular gene is a false positive
+  - **[(X)]{style="color: red;"}** there is a 3% probability that the null hypothesis is true
+  - **[(X)]{style="color: red;"}** exactly 3% of the discoveries at this threshold will be false.
+  - 3% is the smallest target FDR at which this hypothesis would be rejected by the BH procedure.
+:::
+
+## Can we improve on Benjamini-Hochberg?
+
+::: {.incremental}
+- e.g. adaptive and two-stage BH procedures
+  - potential increase in power, alongside additional assumptions needed to retain valid control
+- independent filtering
+  - exploit a covariate informative about statistical power, provided appropriate conditions concerning its relationship with null p-values are satisfied
+:::
+
+## What constitutes a family of hypotheses? {.smaller}
+
+:::: {.columns}
+
+::: {.column width="50%"}
+![](images/three_families.svg){height=200 fig-align="center"}
+:::
+
+::: {.column width="50%"}
+![](images/one_family.svg){height=200 fig-align="center"}
+:::
+
+::: {.incremental}
+- the choice of family determines the scope of error control
+- separate error control does not necessarily imply combined error control
+- over which collection of discoveries do I actually want to control the error rate?
+  - will I interpret and report the results separately or collectively?
+  - am I addressing genuinely distinct scientific questions?
+  - there are situations where the choice of family is not obvious (to me...)
+:::
+
+::::
+
+## {background-image="images/Last Year.png" background-size="40% auto" background-repeat="no-repeat" background-position="center"}
+
+## {background-image="images/Vintage Neuroscience Christmas Postcard.png" background-size="60% auto" background-repeat="no-repeat" background-position="center"}
+
+```{r}
+#| context: server
+
+# --------------------------------------------------
+# Shared simulation parameters
+# --------------------------------------------------
+
+m <- 20000
+
+set.seed(123)
+
+p_null <- runif(m)
+p_alt  <- rbeta(m, shape1 = 0.2, shape2 = 1)
+
+gene_order <- sample.int(m)
+
+
+# --------------------------------------------------
+# Create independent instances of the interactive UI
+# --------------------------------------------------
+
+for (id in fdr_ids) {
+
+  local({
+
+    current_id <- id
+
+
+    # ----------------------------------------------
+    # Generate simulated p-values
+    # ----------------------------------------------
+
+    signal_data <- reactive({
+
+      signal_pct <- input[[paste0("signal_pct_", current_id)]]
+
+      req(signal_pct)
+
+      m1 <- round(m * signal_pct / 100)
+
+      is_alt <- gene_order <= m1
+
+      data.frame(
+        p = ifelse(is_alt, p_alt, p_null),
+        status = factor(
+          ifelse(is_alt, "False null", "True null"),
+          levels = c("False null", "True null")
+        )
+      )
+    })
+
+
+    # ----------------------------------------------
+    # Calculate discovery statistics
+    # ----------------------------------------------
+
+    signal_stats <- reactive({
+
+      df <- signal_data()
+      t <- input[[paste0("p_threshold_", current_id)]]
+
+      req(t)
+
+      R <- sum(df$p <= t)
+      V <- sum(df$p <= t & df$status == "True null")
+
+      list(
+        R = R,
+        V = V,
+        expected_upper = m * t,
+        estimated_fdp = if (R > 0) m * t / R else NA_real_,
+        actual_fdp = V / max(R, 1)
+      )
+    })
+
+
+    # ----------------------------------------------
+    # Generate the p-value distribution plots
+    # ----------------------------------------------
+
+    make_signal_plot <- reactive({
+
+      df <- signal_data()
+      t <- input[[paste0("p_threshold_", current_id)]]
+
+      req(t)
+
+      make_histogram <- function(xmax, binwidth, title) {
+
+        ggplot(df, aes(x = p, fill = status)) +
+
+          annotate(
+            "rect",
+            xmin = 0,
+            xmax = t,
+            ymin = -Inf,
+            ymax = Inf,
+            fill = "#D97706",
+            alpha = 0.12
+          ) +
+
+          geom_histogram(
+            binwidth = binwidth,
+            boundary = 0,
+            colour = "white",
+            linewidth = 0.15
+          ) +
+
+          geom_vline(
+            xintercept = t,
+            colour = "#D97706",
+            linetype = "dashed",
+            linewidth = 1
+          ) +
+
+          scale_fill_manual(
+            values = c(
+              "True null" = "#8499B1",
+              "False null" = "#328A80"
+            ),
+            breaks = c("True null", "False null"),
+            labels = c(
+              "No genuine effect",
+              "Genuine effect"
+            ),
+            drop = FALSE,
+            name = NULL
+          ) +
+
+          scale_x_continuous(
+            expand = expansion(mult = 0)
+          ) +
+
+          coord_cartesian(
+            xlim = c(0, xmax),
+            expand = FALSE
+          ) +
+
+          labs(
+            title = title,
+            x = "p-value",
+            y = "Number of genes"
+          ) +
+
+          theme_minimal(base_size = 15) +
+
+          theme(
+            panel.grid.minor = element_blank(),
+            panel.grid.major.x = element_blank(),
+            plot.title = element_text(face = "bold"),
+            plot.margin = margin(5, 10, 5, 10)
+          )
+      }
+
+      # Full p-value distribution
+      p1 <- make_histogram(
+        xmax = 1,
+        binwidth = 0.025,
+        title = "All p-values"
+      )
+
+      # Magnified view of small p-values
+      p2 <- make_histogram(
+        xmax = 0.02,
+        binwidth = 0.0005,
+        title = "Small p-values"
+      ) +
+        labs(
+          subtitle = sprintf("Threshold = %.4f", t)
+        )
+
+      # Combine plots
+      (p1 + p2) +
+        plot_layout(guides = "collect") &
+        theme(legend.position = "bottom")
+    })
+
+
+    # ----------------------------------------------
+    # Generate the summary statistics UI
+    # ----------------------------------------------
+
+    make_signal_summary <- reactive({
+
+      s <- signal_stats()
+
+      make_stat <- function(label, value, colour = "inherit") {
+
+        div(
+          style = "flex: 1; text-align: center;",
+
+          div(
+            style = "font-size: 0.55em;",
+            label
+          ),
+
+          div(
+            style = paste0(
+              "font-size: 1.1em;",
+              "font-weight: bold;",
+              "color:", colour, ";"
+            ),
+            value
+          )
+        )
+      }
+
+      div(
+        style = paste0(
+          "display: flex; gap: 15px;",
+          "margin-top: 5px; margin-bottom: 10px;"
+        ),
+
+        make_stat(
+          "Observed discoveries",
+          comma(s$R)
+        ),
+
+        make_stat(
+          "Expected false positives (upper bound)",
+          sprintf("%.1f", s$expected_upper)
+        ),
+
+        make_stat(
+          "Estimated FDP",
+
+          if (is.na(s$estimated_fdp)) {
+            "Undefined"
+          } else {
+            percent(s$estimated_fdp, accuracy = 0.1)
+          },
+
+          colour = if (
+            !is.na(s$estimated_fdp) &&
+            s$estimated_fdp <= 0.05
+          ) "#328A80" else "#D97706"
+        ),
+
+        make_stat(
+          "Actual FDP (known in simulation)",
+          percent(s$actual_fdp, accuracy = 0.1)
+        )
+      )
+    })
+
+
+    # ----------------------------------------------
+    # Register outputs for this instance
+    # ----------------------------------------------
+
+    output[[paste0("signal_plot_", current_id)]] <-
+      renderPlot({
+        make_signal_plot()
+      })
+
+    output[[paste0("signal_summary_", current_id)]] <-
+      renderUI({
+        make_signal_summary()
+      })
+
+  })
+}
+```
